@@ -61,6 +61,7 @@ static char g_FontNameA[LF_FACESIZE] = "YasuSakuutaModern";
 static WCHAR g_FontNameW[LF_FACESIZE] = L"YasuSakuutaModern";
 static char g_WindowTitleA[256] = "";
 static WCHAR g_WindowTitleW[256] = L"";
+static int g_ForceRussianCharset = 0; // 0 = keep engine charset (SHIFTJIS 128 / DEFAULT), 1 = override to RUSSIAN_CHARSET (204)
 
 static void LoadConfig() {
     WCHAR exePath[MAX_PATH];
@@ -117,6 +118,14 @@ static void LoadConfig() {
                             WideCharToMultiByte(CP_ACP, 0, g_WindowTitleW, -1, g_WindowTitleA, 256, NULL, NULL);
                             DbgLog("[NekokoiHook] Custom parser WindowTitle loaded\n");
                         }
+                    } else if (strncmp(line, "ForceRussianCharset", 19) == 0) {
+                        char* eq = strchr(line, '=');
+                        if (eq) {
+                            eq++;
+                            while (*eq == ' ' || *eq == '\t') eq++;
+                            g_ForceRussianCharset = atoi(eq);
+                            DbgLog("[NekokoiHook] Custom parser ForceRussianCharset=%d\n", g_ForceRussianCharset);
+                        }
                     }
                     line = strtok(NULL, "\r\n");
                 }
@@ -145,13 +154,14 @@ static HFONT WINAPI Hook_CreateFontA(
     DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision,
     DWORD iQuality, DWORD iPitchAndFamily, LPCSTR pszFaceName)
 {
-    DbgLog("[NekokoiHook] CreateFontA: Face='%s', OrigCharset=%u, Height=%d -> %s (RUSSIAN_CHARSET)\n",
-           pszFaceName ? pszFaceName : "<null>", iCharSet, cHeight, g_FontNameA);
+    DWORD targetCharset = g_ForceRussianCharset ? RUSSIAN_CHARSET : iCharSet;
+    DbgLog("[NekokoiHook] CreateFontA: Face='%s', OrigCharset=%u, Height=%d -> %s (Charset=%u)\n",
+           pszFaceName ? pszFaceName : "<null>", iCharSet, cHeight, g_FontNameA, targetCharset);
 
     return Real_CreateFontA(
         cHeight, cWidth, cEscapement, cOrientation, cWeight,
         bItalic, bUnderline, bStrikeOut,
-        RUSSIAN_CHARSET, iOutPrecision, iClipPrecision,
+        targetCharset, iOutPrecision, iClipPrecision,
         iQuality, iPitchAndFamily, g_FontNameA
     );
 }
@@ -162,10 +172,11 @@ static HFONT WINAPI Hook_CreateFontW(
     DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision,
     DWORD iQuality, DWORD iPitchAndFamily, LPCWSTR pszFaceName)
 {
+    DWORD targetCharset = g_ForceRussianCharset ? RUSSIAN_CHARSET : iCharSet;
     return Real_CreateFontW(
         cHeight, cWidth, cEscapement, cOrientation, cWeight,
         bItalic, bUnderline, bStrikeOut,
-        RUSSIAN_CHARSET, iOutPrecision, iClipPrecision,
+        targetCharset, iOutPrecision, iClipPrecision,
         iQuality, iPitchAndFamily, g_FontNameW
     );
 }
@@ -173,11 +184,13 @@ static HFONT WINAPI Hook_CreateFontW(
 static HFONT WINAPI Hook_CreateFontIndirectA(const LOGFONTA* lplf) {
     if (!lplf) return Real_CreateFontIndirectA(lplf);
 
-    DbgLog("[NekokoiHook] CreateFontIndirectA: OrigFace='%s', OrigCharset=%u, Height=%d -> Overriding to %s (RUSSIAN_CHARSET)\n",
-           lplf->lfFaceName, (unsigned char)lplf->lfCharSet, lplf->lfHeight, g_FontNameA);
-
     LOGFONTA lf = *lplf;
-    lf.lfCharSet = RUSSIAN_CHARSET;
+    if (g_ForceRussianCharset) {
+        lf.lfCharSet = RUSSIAN_CHARSET;
+    }
+    DbgLog("[NekokoiHook] CreateFontIndirectA: OrigFace='%s', OrigCharset=%u, Height=%d -> Overriding to %s (Charset=%u)\n",
+           lplf->lfFaceName, (unsigned char)lplf->lfCharSet, lplf->lfHeight, g_FontNameA, (unsigned char)lf.lfCharSet);
+
     lstrcpynA(lf.lfFaceName, g_FontNameA, LF_FACESIZE);
     return Real_CreateFontIndirectA(&lf);
 }
@@ -186,7 +199,9 @@ static HFONT WINAPI Hook_CreateFontIndirectW(const LOGFONTW* lplf) {
     if (!lplf) return Real_CreateFontIndirectW(lplf);
 
     LOGFONTW lf = *lplf;
-    lf.lfCharSet = RUSSIAN_CHARSET;
+    if (g_ForceRussianCharset) {
+        lf.lfCharSet = RUSSIAN_CHARSET;
+    }
     lstrcpynW(lf.lfFaceName, g_FontNameW, LF_FACESIZE);
     return Real_CreateFontIndirectW(&lf);
 }

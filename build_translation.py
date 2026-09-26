@@ -162,6 +162,147 @@ def import_translations(xlsx_path):
     print(f"Found translated sheets: {len(translations)}")
     return translations
 
+CHAR_NAME_MAP = {
+    'おじいさん': 'Старик',
+    'おばあさん': 'Старушка',
+    'お化け女': 'Призрак девушки',
+    'お化け女＠お化け？': 'Призрак девушки＠Призрак?',
+    'ご先祖様': 'Предок',
+    'ご先祖様＠？？？': 'Предок＠？？？',
+    'さやか': 'Саяка',
+    'さやか＆怜': 'Саяка и Рэй',
+    'さやか＆美咲': 'Саяка и Мисаки',
+    'さやか＠？？？': 'Саяка＠？？？',
+    'テニス部員Ａ': 'Член теннисного клуба А',
+    'テニス部員Ｂ': 'Член теннисного клуба Б',
+    'テニス部員Ｃ': 'Член теннисного клуба В',
+    'ドラ': 'Дора',
+    'ネコ': 'Кот',
+    'ネコ＠？？？': 'Кот＠？？？',
+    '一同': 'Все',
+    '剛毅': 'Гоки',
+    '化け猫': 'Бакэнэко',
+    '司': 'Цукаса',
+    '女子学生Ａ': 'Ученица А',
+    '女子学生Ｂ': 'Ученица Б',
+    '女子学生Ｃ': 'Ученица В',
+    '女性': 'Женщина',
+    '女性＠職員さん': 'Женщина＠Сотрудница',
+    '女性＠通行人': 'Женщина＠Прохожая',
+    '子供Ａ': 'Ребёнок А',
+    '子供Ｂ': 'Ребёнок Б',
+    '巨人男＠巨人？': 'Великан＠Великан?',
+    '怜': 'Рэй',
+    '怜＠？？？': 'Рэй＠？？？',
+    '教師女': 'Учительница',
+    '教師男': 'Учитель',
+    '朔夜': 'Сакуя',
+    '朔夜＆陽南': 'Сакуя и Хина',
+    '朔夜＠子猫Ｂ': 'Сакуя＠Котёнок Б',
+    '朔夜＠猫': 'Сакуя＠Кошка',
+    '朔夜＠？？？': 'Сакуя＠？？？',
+    '桜虎': 'Око',
+    '桜虎＠？？？': 'Око＠？？？',
+    '父レイ': 'Отец Рэй',
+    '父レイ＠？？？': 'Отец Рэй＠？？？',
+    '父親': 'Отец',
+    '父親＠？？？': 'Отец＠？？？',
+    '男子学生Ａ': 'Ученик А',
+    '男子学生Ｂ': 'Ученик Б',
+    '男子学生Ｃ': 'Ученик В',
+    '男子学生Ｃ＠日直': 'Ученик В＠Дежурный',
+    '真央': 'Мао',
+    '真央＠？？？': 'Мао＠？？？',
+    '神主さん': 'Священник',
+    '美咲': 'Мисаки',
+    '美咲＠？？？': 'Мисаки＠？？？',
+    '裏ヒナ': 'Ура-Хина',
+    '裏ヒナ＠？？？': 'Ура-Хина＠？？？',
+    '陽南': 'Хина',
+    '陽南＠子猫Ａ': 'Хина＠Котёнок А',
+    '陽南＠？？？': 'Хина＠？？？',
+    '黒服Ａ': 'Телохранитель А',
+    '黒服Ｂ': 'Телохранитель Б',
+    '黒服Ｃ': 'Телохранитель В',
+    '黒服Ｄ': 'Телохранитель Г',
+    '陽南＠シロ': 'Хина＠Белыш',
+    '司＠？？？': 'Цукаса＠？？？',
+    '子供Ｃ': 'Ребёнок В',
+    '女子学生Ｄ': 'Ученица Г',
+    '皆': 'Все',
+    '剛毅＠？？？': 'Гоки＠？？？',
+    '朔夜＠クロ': 'Сакуя＠Черныш',
+    '男子学生Ｄ': 'Ученик Г',
+}
+
+JP_DISP_NAME_TO_RU = {
+    '司': 'Цукаса',
+    '美咲': 'Мисаки',
+    '陽南': 'Хина',
+    'さやか': 'Саяка',
+    '怜': 'Рэй',
+    '朔夜': 'Сакуя',
+    '真央': 'Мао',
+    '桜虎': 'Око',
+    '剛毅': 'Гоки',
+    '？？？': '？？？',
+    '子猫Ａ': 'Котёнок А',
+    '子猫Ｂ': 'Котёнок Б',
+    'シロ': 'Белыш',
+    'クロ': 'Черныш',
+    '皆': 'Все',
+    '父親': 'Отец',
+    '男子学生Ａ': 'Ученик А',
+    '男子学生Ｂ': 'Ученик Б',
+    '男子学生Ｃ': 'Ученик В',
+    '男子学生Ｄ': 'Ученик Г',
+    '女子学生Ａ': 'Ученица А',
+    '女子学生Ｂ': 'Ученица Б',
+    '女子学生Ｃ': 'Ученица В',
+    '女子学生Ｄ': 'Ученица Г',
+    'おじいさん': 'Старик',
+    'おばあさん': 'Старушка',
+    '女性？': 'Женщина?',
+    'ご先祖様': 'Предок',
+    'テニス部員Ａ': 'Член теннисного клуба А',
+    'テニス部員Ｂ': 'Член теннисного клуба Б',
+    'テニス部員Ｃ': 'Член теннисного клуба В',
+    'ドラ': 'Дора',
+    '猫': 'Кот',
+    '教師': 'Учитель',
+    '黒服Ａ': 'Телохранитель А',
+    '黒服Ｂ': 'Телохранитель Б',
+    '黒服Ｃ': 'Телохранитель В',
+    '黒服Ｄ': 'Телохранитель Г',
+    '子供Ａ': 'Ребёнок А',
+    '子供Ｂ': 'Ребёнок Б',
+    '子供Ｃ': 'Ребёнок В',
+    '職員さん': 'Сотрудница',
+    '通行人': 'Прохожая',
+    '女性': 'Женщина',
+    '神主さん': 'Священник',
+    '日直': 'Дежурный',
+    '怜の父': 'Отец Рэй',
+    '陽南？': 'Хина?',
+    '一同': 'Все',
+    'さやか＆怜': 'Саяка и Рэй',
+    'さやか＆美咲': 'Саяка и Мисаки',
+    '朔夜＆陽南': 'Сакуя и Хина',
+}
+
+def get_encoded_name_prefix(orig_prefix_bytes, char_name_jp):
+    if not orig_prefix_bytes:
+        return b''
+    # If we know Russian translation of character name
+    ru_name = CHAR_NAME_MAP.get(char_name_jp)
+    if ru_name:
+        encoded_name = apply_ru_f(ru_name)
+    else:
+        encoded_name = apply_ru_f(char_name_jp)
+    # Output bracket prefix: 【 + encoded_name + 】
+    # 【 = 0x81 0x79, 】 = 0x81 0x7A in CP932
+    return b'\x81\x79' + encoded_name.encode('cp1252', errors='replace') + b'\x81\x7a'
+
 def patch_ybn(orig_ybn_path, sheet_trans, encoding='cp1252'):
     with open(orig_ybn_path, 'rb') as f:
         oriStm = bytearray(f.read())
@@ -274,7 +415,14 @@ def patch_ybn(orig_ybn_path, sheet_trans, encoding='cp1252'):
 
             for s_idx, (slot_rarg_idx, slot_inst_idx, orig_prefix_bytes) in enumerate(current_dialogue_slots):
                 line_text = trans_lines[s_idx]
-                final_bytes = line_text.encode(encoding, errors='replace')
+                line_bytes = line_text.encode(encoding, errors='replace')
+                
+                # Prepend character name plate prefix on slot 0 if original had character name brackets
+                if s_idx == 0 and orig_prefix_bytes:
+                    prefix = get_encoded_name_prefix(orig_prefix_bytes, current_char)
+                    final_bytes = prefix + line_bytes
+                else:
+                    final_bytes = line_bytes
 
                 arg_pos = slot_rarg_idx * 12
                 new_size = len(final_bytes)
@@ -429,6 +577,111 @@ def patch_special_ybn(orig_ybn_path, replacements):
     new_ybn.extend(decrypt(off_bytes, KEY))
     return bytes(new_ybn)
 
+def patch_name_registration_ybn(orig_ybn_path):
+    with open(orig_ybn_path, 'rb') as f:
+        oriStm = bytearray(f.read())
+        
+    magic, ver, inst_cnt, code_sz, arg_sz, res_sz, off_sz, resv = struct.unpack('<4sIIIIIII', oriStm[:32])
+    if magic != b'YSTB':
+        return oriStm
+
+    code_start = 32
+    arg_start = 32 + code_sz
+    res_start = 32 + code_sz + arg_sz
+    off_start = res_start + res_sz
+
+    code_bytes = decrypt(oriStm[code_start : arg_start], KEY)
+    arg_bytes = bytearray(decrypt(oriStm[arg_start : res_start], KEY))
+    res_bytes = bytearray(decrypt(oriStm[res_start : off_start], KEY))
+    off_bytes = decrypt(oriStm[off_start : off_start + off_sz], KEY)
+
+    rargs = [struct.unpack_from('<HHII', arg_bytes, i * 12) for i in range(arg_sz // 12)]
+
+    res_new_offset = res_sz
+    res_tail = bytearray()
+
+    def add_res_str(s_str: str) -> tuple[int, int]:
+        nonlocal res_new_offset, res_tail
+        s_bytes = f'"{s_str}"'.encode('cp1252', errors='replace')
+        packed = struct.pack('<BH', 0x4D, len(s_bytes)) + s_bytes
+        off = res_new_offset
+        sz = len(packed)
+        res_tail.extend(packed)
+        res_new_offset += sz
+        return sz, off
+
+    def add_res_raw(raw_content: bytes) -> tuple[int, int]:
+        """Add a raw resource string. raw_content is the full content including outer quotes."""
+        nonlocal res_new_offset, res_tail
+        packed = struct.pack('<BH', 0x4D, len(raw_content)) + raw_content
+        off = res_new_offset
+        sz = len(packed)
+        res_tail.extend(packed)
+        res_new_offset += sz
+        return sz, off
+
+    # 1. Update MARK.SET (allowed dialogue opening quotation marks)
+    # Colors are determined by SLOT NUMBER, not by the actual character byte:
+    #   Slot 1 (arg[3]): original 「 replaced with " -> inherits speech color
+    #   Slot 2 (arg[5]): original 『 -> KEEP UNCHANGED (we never generate 『 lines)
+    #   Slot 3 (arg[7]): original （ replaced with ASCII (
+    #
+    # Registering " in BOTH slots 1 and 2 caused the engine to use slot 2 color.
+    # Now " is only in slot 1 -> same color as 「 (speech color).
+    sz3, off3 = add_res_raw(b"'" + b'"' + b"'")   # " wrapped in single-quotes -> slot 1
+    struct.pack_into('<II', arg_bytes, 3 * 12 + 4, sz3, off3)
+    # arg[5] slot 2: INTENTIONALLY left untouched - keep original 『 mark and its color
+    sz7, off7 = add_res_raw(b'"' + b'(' + b'"')    # ( in double-quotes -> slot 3
+    struct.pack_into('<II', arg_bytes, 7 * 12 + 4, sz7, off7)
+
+    # 2. Update all 70 character name entries:
+    for idx in range(8, 355, 5):
+        tag_arg_idx = idx + 1
+        name_arg_idx = idx + 2
+        
+        orig_tag_raw = res_bytes[rargs[tag_arg_idx][3] : rargs[tag_arg_idx][3] + rargs[tag_arg_idx][2]]
+        orig_name_raw = res_bytes[rargs[name_arg_idx][3] : rargs[name_arg_idx][3] + rargs[name_arg_idx][2]]
+        
+        jp_tag = orig_tag_raw[4:-1].decode('cp932')[1:-1]
+        jp_name = orig_name_raw[4:-1].decode('cp932')
+        
+        ru_name = CHAR_NAME_MAP.get(jp_tag, jp_tag)
+        ru_tag_f = apply_ru_f(ru_name)
+        ru_disp = JP_DISP_NAME_TO_RU.get(jp_name, ru_name)
+        ru_disp_f = apply_ru_f(ru_disp)
+        
+        # Pack tag: "【<ru_tag_f>】"
+        # 【 = 0x81 0x79, 】 = 0x81 0x7A in CP932
+        s_tag_bytes = b'"\x81\x79' + ru_tag_f.encode('cp1252', errors='replace') + b'\x81\x7a"'
+        packed_tag = struct.pack('<BH', 0x4D, len(s_tag_bytes)) + s_tag_bytes
+        off_tag = res_new_offset
+        sz_tag = len(packed_tag)
+        res_tail.extend(packed_tag)
+        res_new_offset += sz_tag
+        struct.pack_into('<II', arg_bytes, tag_arg_idx * 12 + 4, sz_tag, off_tag)
+        
+        # Pack name plate display text: "<ru_disp_f>"
+        s_name_bytes = b'"' + ru_disp_f.encode('cp1252', errors='replace') + b'"'
+        packed_name = struct.pack('<BH', 0x4D, len(s_name_bytes)) + s_name_bytes
+        off_name = res_new_offset
+        sz_name = len(packed_name)
+        res_tail.extend(packed_name)
+        res_new_offset += sz_name
+        struct.pack_into('<II', arg_bytes, name_arg_idx * 12 + 4, sz_name, off_name)
+
+    new_res_sz = res_sz + len(res_tail)
+    new_hdr = bytearray(oriStm[:32])
+    struct.pack_into('<I', new_hdr, 20, new_res_sz)
+
+    new_ybn = bytearray()
+    new_ybn.extend(new_hdr)
+    new_ybn.extend(decrypt(code_bytes, KEY))
+    new_ybn.extend(decrypt(arg_bytes, KEY))
+    new_ybn.extend(decrypt(res_bytes + res_tail, KEY))
+    new_ybn.extend(decrypt(off_bytes, KEY))
+    print(f"  [Name Registration] Patched {orig_ybn_path} with 70 RU_F tags and name plates!")
+    return bytes(new_ybn)
+
 # Special system script string replacements
 SPECIAL_PATCHES = {
     'yst00037.ybn': {
@@ -456,7 +709,15 @@ def main():
         sheet_name = os.path.splitext(fname)[0]
         rel_key = f"ysbin\\{fname}"
         
-        if sheet_name in translations:
+        if fname == 'yst00140.ybn':
+            patched_bytes = patch_name_registration_ybn(path)
+            out_bn_path = os.path.join('pac', 'bn', 'ysbin', fname)
+            os.makedirs(os.path.dirname(out_bn_path), exist_ok=True)
+            with open(out_bn_path, 'wb') as f:
+                f.write(patched_bytes)
+            file_dict_for_ypf[rel_key] = patched_bytes
+            updated_count += 1
+        elif sheet_name in translations:
             patched_bytes = patch_ybn(path, translations[sheet_name], encoding='cp1252')
             out_bn_path = os.path.join('pac', 'bn', 'ysbin', fname)
             os.makedirs(os.path.dirname(out_bn_path), exist_ok=True)
