@@ -53,6 +53,7 @@ def apply_ru_f(text: str) -> str:
         return text
     # Clean up Excel artifacts
     text = text.replace('_x000D_', '').replace('\r', '')
+    text = text.replace(' \\n ', ' ').replace(' \\n', ' ').replace('\\n ', ' ').replace('\\n', ' ')
     text = text.replace('…', '...')
     # Replace fullwidth / Japanese punctuation with standard ASCII
     text = text.replace('（', '(').replace('）', ')')
@@ -62,7 +63,29 @@ def apply_ru_f(text: str) -> str:
     text = text.replace('　', ' ')  # Japanese ideographic space -> ASCII space
     text = text.replace('、', ', ').replace('。', '. ')
     text = text.replace('！', '!').replace('？', '?')
+    text = text.replace('“', '"').replace('”', '"').replace('„', '"')
     return ''.join(_FULL_TABLE.get(ch, ch) for ch in text)
+
+def encode_dialogue_bytes(text: str, encoding: str = 'cp1252') -> bytes:
+    SPECIAL_MAP = {
+        '♪': b'\x81\xf4',  # Shift-JIS musical note (U+266A)
+    }
+    if not any(c in text for c in SPECIAL_MAP):
+        return text.encode(encoding, errors='replace')
+    
+    result = bytearray()
+    curr = []
+    for ch in text:
+        if ch in SPECIAL_MAP:
+            if curr:
+                result.extend(''.join(curr).encode(encoding, errors='replace'))
+                curr = []
+            result.extend(SPECIAL_MAP[ch])
+        else:
+            curr.append(ch)
+    if curr:
+        result.extend(''.join(curr).encode(encoding, errors='replace'))
+    return bytes(result)
 
 def decrypt(buf, k):
     res = bytearray(len(buf))
@@ -149,11 +172,7 @@ def import_translations(xlsx_path):
             chosen = tlc if (tlc is not None and str(tlc).strip() != '') else tl
             if chosen is not None and str(chosen).strip() != '':
                 raw_val = str(chosen).replace('_x000D_', '').replace('\r', '').strip()
-                # Auto-convert Cyrillic to RU_F Latin if Cyrillic characters are present!
-                if any('\u0400' <= ch <= '\u04FF' for ch in raw_val):
-                    encoded_val = apply_ru_f(raw_val)
-                else:
-                    encoded_val = raw_val
+                encoded_val = apply_ru_f(raw_val)
                 sheet_trans[int(row_id)] = encoded_val
                 
         if sheet_trans:
@@ -301,7 +320,34 @@ def get_encoded_name_prefix(orig_prefix_bytes, char_name_jp):
         encoded_name = apply_ru_f(char_name_jp)
     # Output bracket prefix: 【 + encoded_name + 】
     # 【 = 0x81 0x79, 】 = 0x81 0x7A in CP932
-    return b'\x81\x79' + encoded_name.encode('cp1252', errors='replace') + b'\x81\x7a'
+    return b'\x81\x79' + encode_dialogue_bytes(encoded_name, 'cp1252') + b'\x81\x7a'
+
+def visual_len(s: str) -> int:
+    length = 0
+    for ch in s:
+        if ch in ('♪', '【', '】'):
+            length += 2
+        else:
+            length += 1
+    return length
+
+def pad_to_width(s: str, target_width: int = 56) -> str:
+    s = s.rstrip(' ')
+    vlen = visual_len(s)
+    if vlen < target_width:
+        return s + (' ' * (target_width - vlen))
+    return s
+
+def merge_surplus_lines(lines: list[str], target_width: int = 56) -> str:
+    if not lines:
+        return ''
+    if len(lines) == 1:
+        return lines[0]
+    result = []
+    for line in lines[:-1]:
+        result.append(pad_to_width(line, target_width))
+    result.append(lines[-1])
+    return ''.join(result)
 
 def patch_ybn(orig_ybn_path, sheet_trans, encoding='cp1252'):
     with open(orig_ybn_path, 'rb') as f:
@@ -363,20 +409,18 @@ def patch_ybn(orig_ybn_path, sheet_trans, encoding='cp1252'):
             # We can re-wrap the entire text into lines of max ~54 chars
             # But only re-wrap if raw_lines has 1 line, or if any line is very short while there's text after it
             full_text = ' '.join(raw_lines)
+            WRAP_LIMIT = 52
+            TARGET_WIDTH = 56
             
-            # Use smart wrapping:
-            # If explicit newlines were given by user and count matches num_slots, but line 1 was short (<35 chars) while line 2 exists,
-            # it might be an artifact of original JP line split.
-            # However, if user gave 1 line, definitely wrap by 54 chars.
+            # Wrap lines by words up to WRAP_LIMIT (52 chars)
             if len(raw_lines) == 1:
-                # Wrap full_text by words up to 54 chars
                 words = full_text.split(' ')
                 wrapped = []
                 cur = ''
                 for w in words:
                     if not cur:
                         cur = w
-                    elif len(cur) + 1 + len(w) <= 54:
+                    elif visual_len(cur) + 1 + visual_len(w) <= WRAP_LIMIT:
                         cur += ' ' + w
                     else:
                         wrapped.append(cur)
@@ -385,16 +429,15 @@ def patch_ybn(orig_ybn_path, sheet_trans, encoding='cp1252'):
                     wrapped.append(cur)
                 trans_lines = wrapped
             else:
-                # If multiple lines, check if any line > 54 chars, wrap if so
                 trans_lines = []
                 for l in raw_lines:
-                    if len(l) > 54:
+                    if visual_len(l) > WRAP_LIMIT:
                         words = l.split(' ')
                         cur = ''
                         for w in words:
                             if not cur:
                                 cur = w
-                            elif len(cur) + 1 + len(w) <= 54:
+                            elif visual_len(cur) + 1 + visual_len(w) <= WRAP_LIMIT:
                                 cur += ' ' + w
                             else:
                                 trans_lines.append(cur)
@@ -408,14 +451,14 @@ def patch_ybn(orig_ybn_path, sheet_trans, encoding='cp1252'):
             while len(trans_lines) < num_slots:
                 trans_lines.append('')
                 
-            # If translation has more lines than slots, merge surplus lines into the last slot
+            # If translation has more lines than slots, merge surplus lines into the last slot with space padding
             if len(trans_lines) > num_slots:
-                merged_last = ' '.join(trans_lines[num_slots-1:])
+                merged_last = merge_surplus_lines(trans_lines[num_slots-1:], target_width=TARGET_WIDTH)
                 trans_lines = trans_lines[:num_slots-1] + [merged_last]
 
             for s_idx, (slot_rarg_idx, slot_inst_idx, orig_prefix_bytes) in enumerate(current_dialogue_slots):
                 line_text = trans_lines[s_idx]
-                line_bytes = line_text.encode(encoding, errors='replace')
+                line_bytes = encode_dialogue_bytes(line_text, encoding)
                 
                 # Prepend character name plate prefix on slot 0 if original had character name brackets
                 if s_idx == 0 and orig_prefix_bytes:
@@ -488,7 +531,7 @@ def patch_ybn(orig_ybn_path, sheet_trans, encoding='cp1252'):
                     if val and val not in ('', "''", '""'):
                         if item_idx in sheet_trans:
                             new_val = sheet_trans[item_idx]
-                            encoded_text = f'"{new_val}"'.encode(encoding, errors='replace')
+                            encoded_text = b'"' + encode_dialogue_bytes(new_val, encoding) + b'"'
                             packed_res = struct.pack('<BH', 0x4D, len(encoded_text)) + encoded_text
                             
                             arg_pos = (rarg_idx + arg_offset_idx) * 12
@@ -602,7 +645,7 @@ def patch_name_registration_ybn(orig_ybn_path):
 
     def add_res_str(s_str: str) -> tuple[int, int]:
         nonlocal res_new_offset, res_tail
-        s_bytes = f'"{s_str}"'.encode('cp1252', errors='replace')
+        s_bytes = b'"' + encode_dialogue_bytes(s_str, 'cp1252') + b'"'
         packed = struct.pack('<BH', 0x4D, len(s_bytes)) + s_bytes
         off = res_new_offset
         sz = len(packed)
@@ -652,7 +695,7 @@ def patch_name_registration_ybn(orig_ybn_path):
         
         # Pack tag: "【<ru_tag_f>】"
         # 【 = 0x81 0x79, 】 = 0x81 0x7A in CP932
-        s_tag_bytes = b'"\x81\x79' + ru_tag_f.encode('cp1252', errors='replace') + b'\x81\x7a"'
+        s_tag_bytes = b'"\x81\x79' + encode_dialogue_bytes(ru_tag_f, 'cp1252') + b'\x81\x7a"'
         packed_tag = struct.pack('<BH', 0x4D, len(s_tag_bytes)) + s_tag_bytes
         off_tag = res_new_offset
         sz_tag = len(packed_tag)
@@ -661,7 +704,7 @@ def patch_name_registration_ybn(orig_ybn_path):
         struct.pack_into('<II', arg_bytes, tag_arg_idx * 12 + 4, sz_tag, off_tag)
         
         # Pack name plate display text: "<ru_disp_f>"
-        s_name_bytes = b'"' + ru_disp_f.encode('cp1252', errors='replace') + b'"'
+        s_name_bytes = b'"' + encode_dialogue_bytes(ru_disp_f, 'cp1252') + b'"'
         packed_name = struct.pack('<BH', 0x4D, len(s_name_bytes)) + s_name_bytes
         off_name = res_new_offset
         sz_name = len(packed_name)
