@@ -281,6 +281,256 @@ static void InstallHook(void* target, void* hook, void** original, const char* n
     DbgLog("[NekokoiHook] Hook installed for %s\n", name);
 }
 
+static void HookIAT(HMODULE hMod, const char* targetDll, const char* funcName, void* newFunc) {
+    if (!hMod) return;
+
+    BYTE* pBase = (BYTE*)hMod;
+    IMAGE_DOS_HEADER* pDos = (IMAGE_DOS_HEADER*)pBase;
+    if (pDos->e_magic != IMAGE_DOS_SIGNATURE) return;
+
+    IMAGE_NT_HEADERS* pNt = (IMAGE_NT_HEADERS*)(pBase + pDos->e_lfanew);
+    if (pNt->Signature != IMAGE_NT_SIGNATURE) return;
+
+    IMAGE_DATA_DIRECTORY* pDataDir = &pNt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!pDataDir->VirtualAddress || !pDataDir->Size) return;
+
+    IMAGE_IMPORT_DESCRIPTOR* pImport = (IMAGE_IMPORT_DESCRIPTOR*)(pBase + pDataDir->VirtualAddress);
+
+    for (; pImport->Name; pImport++) {
+        char* modName = (char*)(pBase + pImport->Name);
+        if (_stricmp(modName, targetDll) == 0) {
+            IMAGE_THUNK_DATA* pThunk = (IMAGE_THUNK_DATA*)(pBase + pImport->FirstThunk);
+            IMAGE_THUNK_DATA* pOrigThunk = pImport->OriginalFirstThunk ?
+                (IMAGE_THUNK_DATA*)(pBase + pImport->OriginalFirstThunk) : pThunk;
+
+            for (; pOrigThunk->u1.AddressOfData; pOrigThunk++, pThunk++) {
+                if (!(pOrigThunk->u1.Ordinal & IMAGE_ORDINAL_FLAG)) {
+                    IMAGE_IMPORT_BY_NAME* pName = (IMAGE_IMPORT_BY_NAME*)(pBase + pOrigThunk->u1.AddressOfData);
+                    if (strcmp((char*)pName->Name, funcName) == 0) {
+                        DWORD oldProtect;
+                        VirtualProtect(&pThunk->u1.Function, sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect);
+                        pThunk->u1.Function = (DWORD)newFunc;
+                        VirtualProtect(&pThunk->u1.Function, sizeof(void*), oldProtect, &oldProtect);
+                        DbgLog("[NekokoiHook] HookIAT: Successfully patched %s in module %p\n", funcName, hMod);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Character substitution mapping:
+// source_characters: "><+%#^@"
+// target_characters: "ÓÕ¹²É«»"
+// > -> Ó (U+00D3)
+// < -> Õ (U+00D5)
+// + -> ¹ (U+00B9)
+// % -> ² (U+00B2)
+// # -> É (U+00C9)
+// ^ -> « (U+00AB)
+// @ -> » (U+00BB)
+static UINT RemapCharacterToUnicode(UINT ch) {
+    switch (ch) {
+        case '>': return 0x00D3; // Ó
+        case '<': return 0x00D5; // Õ
+        case '+': return 0x00B9; // ¹
+        case '%': return 0x00B2; // ²
+        case '#': return 0x00C9; // É
+        case '^': return 0x00AB; // «
+        case '@': return 0x00BB; // »
+        default:  return ch;
+    }
+}
+
+static WCHAR RemapCharW(char c) {
+    switch (c) {
+        case '>': return 0x00D3;
+        case '<': return 0x00D5;
+        case '+': return 0x00B9;
+        case '%': return 0x00B2;
+        case '#': return 0x00C9;
+        case '^': return 0x00AB;
+        case '@': return 0x00BB;
+        default:  return 0;
+    }
+}
+
+// Hook CharNextA to properly advance 2 bytes for Shift-JIS lead bytes on non-Japanese systems
+typedef LPSTR (WINAPI *PFN_CharNextA)(LPCSTR);
+static PFN_CharNextA Real_CharNextA = NULL;
+
+static LPSTR WINAPI Hook_CharNextA(LPCSTR lpCurrentChar) {
+    if (!lpCurrentChar || *lpCurrentChar == '\0') {
+        return (LPSTR)lpCurrentChar;
+    }
+    unsigned char b = (unsigned char)*lpCurrentChar;
+    if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
+        if (*(lpCurrentChar + 1) != '\0') {
+            return (LPSTR)(lpCurrentChar + 2);
+        }
+    }
+    return (LPSTR)(lpCurrentChar + 1);
+}
+
+// Hook GetGlyphOutlineA
+typedef DWORD (WINAPI *PFN_GetGlyphOutlineA)(HDC, UINT, UINT, LPGLYPHMETRICS, DWORD, LPVOID, const MAT2*);
+static PFN_GetGlyphOutlineA Real_GetGlyphOutlineA = NULL;
+
+static DWORD WINAPI Hook_GetGlyphOutlineA(HDC hdc, UINT uChar, UINT fuFormat,
+                                         LPGLYPHMETRICS lpgm, DWORD cjBuffer,
+                                         LPVOID pvBuffer, const MAT2 *lpmat2) {
+    UINT remapped = RemapCharacterToUnicode(uChar);
+    if (remapped != uChar) {
+        // Fetch outline using GetGlyphOutlineW for exact Unicode glyph metrics and bitmap
+        return GetGlyphOutlineW(hdc, remapped, fuFormat, lpgm, cjBuffer, pvBuffer, lpmat2);
+    }
+    if (Real_GetGlyphOutlineA) {
+        return Real_GetGlyphOutlineA(hdc, uChar, fuFormat, lpgm, cjBuffer, pvBuffer, lpmat2);
+    }
+    return GetGlyphOutlineA(hdc, uChar, fuFormat, lpgm, cjBuffer, pvBuffer, lpmat2);
+}
+
+// Hook GetTextExtentPoint32A
+typedef BOOL (WINAPI *PFN_GetTextExtentPoint32A)(HDC, LPCSTR, int, LPSIZE);
+static PFN_GetTextExtentPoint32A Real_GetTextExtentPoint32A = NULL;
+
+static BOOL WINAPI Hook_GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, LPSIZE lpSize) {
+    if (!lpString || c <= 0) {
+        if (Real_GetTextExtentPoint32A) return Real_GetTextExtentPoint32A(hdc, lpString, c, lpSize);
+        return GetTextExtentPoint32A(hdc, lpString, c, lpSize);
+    }
+
+    // Convert lpString to wide string, replacing source characters with target Unicode characters
+    WCHAR wbuf[1024];
+    int wlen = 0;
+    for (int i = 0; i < c && wlen < 1023; ) {
+        unsigned char b = (unsigned char)lpString[i];
+        if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
+            // Shift-JIS lead byte
+            if (i + 1 < c) {
+                MultiByteToWideChar(932, 0, &lpString[i], 2, &wbuf[wlen++], 1);
+                i += 2;
+                continue;
+            }
+        }
+        WCHAR repl = RemapCharW(lpString[i]);
+        if (repl) {
+            wbuf[wlen++] = repl;
+        } else {
+            // Russian CP1251 or ASCII
+            MultiByteToWideChar(1251, 0, &lpString[i], 1, &wbuf[wlen++], 1);
+        }
+        i++;
+    }
+    wbuf[wlen] = L'\0';
+
+    return GetTextExtentPoint32W(hdc, wbuf, wlen, lpSize);
+}
+
+// Hook GetTextExtentExPointA
+typedef BOOL (WINAPI *PFN_GetTextExtentExPointA)(HDC, LPCSTR, int, int, LPINT, LPINT, LPSIZE);
+static PFN_GetTextExtentExPointA Real_GetTextExtentExPointA = NULL;
+
+static BOOL WINAPI Hook_GetTextExtentExPointA(HDC hdc, LPCSTR lpszStr, int cchString,
+                                             int nMaxExtent, LPINT lpnFit, LPINT alpDx, LPSIZE lpSize) {
+    if (!lpszStr || cchString <= 0) {
+        if (Real_GetTextExtentExPointA) return Real_GetTextExtentExPointA(hdc, lpszStr, cchString, nMaxExtent, lpnFit, alpDx, lpSize);
+        return GetTextExtentExPointA(hdc, lpszStr, cchString, nMaxExtent, lpnFit, alpDx, lpSize);
+    }
+
+    WCHAR wbuf[1024];
+    int wlen = 0;
+    for (int i = 0; i < cchString && wlen < 1023; ) {
+        unsigned char b = (unsigned char)lpszStr[i];
+        if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
+            if (i + 1 < cchString) {
+                MultiByteToWideChar(932, 0, &lpszStr[i], 2, &wbuf[wlen++], 1);
+                i += 2;
+                continue;
+            }
+        }
+        WCHAR repl = RemapCharW(lpszStr[i]);
+        if (repl) {
+            wbuf[wlen++] = repl;
+        } else {
+            MultiByteToWideChar(1251, 0, &lpszStr[i], 1, &wbuf[wlen++], 1);
+        }
+        i++;
+    }
+    wbuf[wlen] = L'\0';
+
+    return GetTextExtentExPointW(hdc, wbuf, wlen, nMaxExtent, lpnFit, alpDx, lpSize);
+}
+
+// Hook TextOutA
+typedef BOOL (WINAPI *PFN_TextOutA)(HDC, int, int, LPCSTR, int);
+static PFN_TextOutA Real_TextOutA = NULL;
+
+static BOOL WINAPI Hook_TextOutA(HDC hdc, int x, int y, LPCSTR lpString, int c) {
+    if (!lpString || c <= 0) {
+        if (Real_TextOutA) return Real_TextOutA(hdc, x, y, lpString, c);
+        return TextOutA(hdc, x, y, lpString, c);
+    }
+
+    WCHAR wbuf[1024];
+    int wlen = 0;
+    for (int i = 0; i < c && wlen < 1023; ) {
+        unsigned char b = (unsigned char)lpString[i];
+        if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
+            if (i + 1 < c) {
+                MultiByteToWideChar(932, 0, &lpString[i], 2, &wbuf[wlen++], 1);
+                i += 2;
+                continue;
+            }
+        }
+        WCHAR repl = RemapCharW(lpString[i]);
+        if (repl) {
+            wbuf[wlen++] = repl;
+        } else {
+            MultiByteToWideChar(1251, 0, &lpString[i], 1, &wbuf[wlen++], 1);
+        }
+        i++;
+    }
+    wbuf[wlen] = L'\0';
+
+    return TextOutW(hdc, x, y, wbuf, wlen);
+}
+
+// Hook ExtTextOutA
+typedef BOOL (WINAPI *PFN_ExtTextOutA)(HDC, int, int, UINT, const RECT*, LPCSTR, UINT, const INT*);
+static PFN_ExtTextOutA Real_ExtTextOutA = NULL;
+
+static BOOL WINAPI Hook_ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT* lprect, LPCSTR lpString, UINT c, const INT* lpDx) {
+    if (!lpString || c == 0) {
+        if (Real_ExtTextOutA) return Real_ExtTextOutA(hdc, x, y, options, lprect, lpString, c, lpDx);
+        return ExtTextOutA(hdc, x, y, options, lprect, lpString, c, lpDx);
+    }
+
+    WCHAR wbuf[1024];
+    int wlen = 0;
+    for (UINT i = 0; i < c && wlen < 1023; ) {
+        unsigned char b = (unsigned char)lpString[i];
+        if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
+            if (i + 1 < c) {
+                MultiByteToWideChar(932, 0, &lpString[i], 2, &wbuf[wlen++], 1);
+                i += 2;
+                continue;
+            }
+        }
+        WCHAR repl = RemapCharW(lpString[i]);
+        if (repl) {
+            wbuf[wlen++] = repl;
+        } else {
+            MultiByteToWideChar(1251, 0, &lpString[i], 1, &wbuf[wlen++], 1);
+        }
+        i++;
+    }
+    wbuf[wlen] = L'\0';
+
+    return ExtTextOutW(hdc, x, y, options, lprect, wbuf, wlen, lpDx);
+}
+
 static void LoadPrivateFont() {
     char exePath[MAX_PATH];
     char fontPath[MAX_PATH];
@@ -325,6 +575,21 @@ static void InitHooks() {
 
         void* pCFIW = (void*)GetProcAddress(hGdi, "CreateFontIndirectW");
         if (pCFIW) InstallHook(pCFIW, (void*)Hook_CreateFontIndirectW, (void**)&Real_CreateFontIndirectW, "CreateFontIndirectW");
+
+        void* pGGOA = (void*)GetProcAddress(hGdi, "GetGlyphOutlineA");
+        if (pGGOA) InstallHook(pGGOA, (void*)Hook_GetGlyphOutlineA, (void**)&Real_GetGlyphOutlineA, "GetGlyphOutlineA");
+
+        void* pTPA = (void*)GetProcAddress(hGdi, "GetTextExtentPoint32A");
+        if (pTPA) InstallHook(pTPA, (void*)Hook_GetTextExtentPoint32A, (void**)&Real_GetTextExtentPoint32A, "GetTextExtentPoint32A");
+
+        void* pTEPA = (void*)GetProcAddress(hGdi, "GetTextExtentExPointA");
+        if (pTEPA) InstallHook(pTEPA, (void*)Hook_GetTextExtentExPointA, (void**)&Real_GetTextExtentExPointA, "GetTextExtentExPointA");
+
+        void* pTOA = (void*)GetProcAddress(hGdi, "TextOutA");
+        if (pTOA) InstallHook(pTOA, (void*)Hook_TextOutA, (void**)&Real_TextOutA, "TextOutA");
+
+        void* pETOA = (void*)GetProcAddress(hGdi, "ExtTextOutA");
+        if (pETOA) InstallHook(pETOA, (void*)Hook_ExtTextOutA, (void**)&Real_ExtTextOutA, "ExtTextOutA");
     }
 
     HMODULE hUser = GetModuleHandleA("user32.dll");
@@ -341,6 +606,19 @@ static void InitHooks() {
 
         void* pCWEW = (void*)GetProcAddress(hUser, "CreateWindowExW");
         if (pCWEW) InstallHook(pCWEW, (void*)Hook_CreateWindowExW, (void**)&Real_CreateWindowExW, "CreateWindowExW");
+
+        void* pCNA = (void*)GetProcAddress(hUser, "CharNextA");
+        if (pCNA) InstallHook(pCNA, (void*)Hook_CharNextA, (void**)&Real_CharNextA, "CharNextA");
+    }
+
+    HMODULE hExe = GetModuleHandleA(NULL);
+    if (hExe) {
+        HookIAT(hExe, "GDI32.dll", "GetGlyphOutlineA", (void*)Hook_GetGlyphOutlineA);
+        HookIAT(hExe, "GDI32.dll", "GetTextExtentPoint32A", (void*)Hook_GetTextExtentPoint32A);
+        HookIAT(hExe, "GDI32.dll", "GetTextExtentExPointA", (void*)Hook_GetTextExtentExPointA);
+        HookIAT(hExe, "GDI32.dll", "TextOutA", (void*)Hook_TextOutA);
+        HookIAT(hExe, "GDI32.dll", "ExtTextOutA", (void*)Hook_ExtTextOutA);
+        HookIAT(hExe, "USER32.dll", "CharNextA", (void*)Hook_CharNextA);
     }
 }
 
