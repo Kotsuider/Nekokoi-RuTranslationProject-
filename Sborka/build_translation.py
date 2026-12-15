@@ -4,7 +4,10 @@ import glob
 import struct
 import zlib
 import re
+import shutil
+import tempfile
 import openpyxl
+import ypf_tool
 
 KEY = b'\xD3\x6F\xAC\x96'
 
@@ -107,8 +110,8 @@ for orig_idx, swapped_val in enumerate(NLMapV000):
 
 def pack_ypf(file_dict, output_ypf_path, version=290):
     fents = []
-    for rel_path, data in sorted(file_dict.items()):
-        name_bytes = rel_path.encode('ascii')
+    for rel_path, data in file_dict.items():
+        name_bytes = rel_path.encode('cp932')
         crc_name = zlib.crc32(name_bytes) & 0xFFFFFFFF
         ul = len(data)
         compressed = zlib.compress(data, level=9)
@@ -118,43 +121,18 @@ def pack_ypf(file_dict, output_ypf_path, version=290):
         else:
             c = 0
             stored_data = data
-            
+
         cl = len(stored_data)
         fh = zlib.adler32(stored_data) & 0xFFFFFFFF
-        k = 0
+        k = ypf_tool.get_file_type_k(rel_path)
         fents.append({
             'name_bytes': name_bytes,
             'crc_name': crc_name,
             'k': k, 'c': c, 'ul': ul, 'cl': cl, 'fh': fh,
             'data': stored_data
         })
-        
-    num_entries = len(fents)
-    dir_size = 0
-    for ent in fents:
-        dir_size += 5 + len(ent['name_bytes']) + 18
-        
-    total_hdr_size = 32 + dir_size
-    out_buf = bytearray()
-    out_buf.extend(struct.pack('<4s3I16s', b'YPF\x00', version, num_entries, dir_size, b'\x00'*16))
-    
-    cur_data_off = total_hdr_size
-    dir_bytes = bytearray()
-    for ent in fents:
-        nb = ent['name_bytes']
-        enc_len = NLMapV000_Rev[len(nb)] ^ 0xFF
-        enc_name = bytes([b ^ 0x34 for b in nb])
-        dir_bytes.extend(struct.pack('<IB', ent['crc_name'], enc_len))
-        dir_bytes.extend(enc_name)
-        dir_bytes.extend(struct.pack('<BBIIII', ent['k'], ent['c'], ent['ul'], ent['cl'], cur_data_off, ent['fh']))
-        cur_data_off += ent['cl']
-        
-    out_buf.extend(dir_bytes)
-    for ent in fents:
-        out_buf.extend(ent['data'])
-        
-    with open(output_ypf_path, 'wb') as f:
-        f.write(out_buf)
+
+    ypf_tool.pack_entries(fents, output_ypf_path, version=version)
 
 def import_translations(xlsx_path):
     print(f"Loading workbook: {xlsx_path}...")
@@ -733,65 +711,65 @@ SPECIAL_PATCHES = {
 }
 
 def main():
-    xlsx_path = 'nekokoi_translation.xlsx'
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    game_dir = os.path.dirname(script_dir)
+
+    xlsx_path = os.path.join(script_dir, 'nekokoi_translation.xlsx')
     if not os.path.exists(xlsx_path):
         print(f"Error: {xlsx_path} not found!")
-        return
+        sys.exit(1)
+
+    orig_bn_ypf = os.path.join(game_dir, 'pac', 'bn.ypf')
+    if not os.path.exists(orig_bn_ypf):
+        print(f"Error: original {orig_bn_ypf} not found!")
+        sys.exit(1)
 
     translations = import_translations(xlsx_path)
-    
-    src_dir = os.path.join('pac', 'bn_orig', 'ysbin')
-    all_ybn_paths = sorted(glob.glob(os.path.join(src_dir, '*.ybn')))
-    
-    file_dict_for_ypf = {}
-    
-    print("Patching files with RU_F support from untouched originals...")
-    updated_count = 0
-    for path in all_ybn_paths:
-        fname = os.path.basename(path)
-        sheet_name = os.path.splitext(fname)[0]
-        rel_key = f"ysbin\\{fname}"
-        
-        if fname == 'yst00140.ybn':
-            patched_bytes = patch_name_registration_ybn(path)
-            out_bn_path = os.path.join('pac', 'bn', 'ysbin', fname)
-            os.makedirs(os.path.dirname(out_bn_path), exist_ok=True)
-            with open(out_bn_path, 'wb') as f:
-                f.write(patched_bytes)
-            file_dict_for_ypf[rel_key] = patched_bytes
-            updated_count += 1
-        elif sheet_name in translations:
-            patched_bytes = patch_ybn(path, translations[sheet_name], encoding='cp1252')
-            out_bn_path = os.path.join('pac', 'bn', 'ysbin', fname)
-            os.makedirs(os.path.dirname(out_bn_path), exist_ok=True)
-            with open(out_bn_path, 'wb') as f:
-                f.write(patched_bytes)
-            file_dict_for_ypf[rel_key] = patched_bytes
-            updated_count += 1
-        elif fname in SPECIAL_PATCHES:
-            patched_bytes = patch_special_ybn(path, SPECIAL_PATCHES[fname])
-            out_bn_path = os.path.join('pac', 'bn', 'ysbin', fname)
-            os.makedirs(os.path.dirname(out_bn_path), exist_ok=True)
-            with open(out_bn_path, 'wb') as f:
-                f.write(patched_bytes)
-            file_dict_for_ypf[rel_key] = patched_bytes
-            updated_count += 1
-        else:
-            with open(path, 'rb') as f:
-                raw_bytes = f.read()
 
-            # Also keep pac/bn/ysbin updated with clean copy
-            out_bn_path = os.path.join('pac', 'bn', 'ysbin', fname)
-            if not os.path.exists(out_bn_path):
-                os.makedirs(os.path.dirname(out_bn_path), exist_ok=True)
-                with open(out_bn_path, 'wb') as f:
-                    f.write(raw_bytes)
-            file_dict_for_ypf[rel_key] = raw_bytes
+    tmp_dir = tempfile.mkdtemp(prefix='nekokoi_build_')
+    try:
+        print(f"Reading untouched scripts from {orig_bn_ypf}...")
+        ypf_tool.extract_ypf(orig_bn_ypf, tmp_dir)
 
-    ypf_path = os.path.join('pac', 'bn.ypf')
-    print(f"Packing {len(file_dict_for_ypf)} files into {ypf_path} ({updated_count} patched)...")
-    pack_ypf(file_dict_for_ypf, ypf_path)
-    print("Build completed successfully!")
+        src_dir = os.path.join(tmp_dir, 'ysbin')
+        all_ybn_paths = sorted(glob.glob(os.path.join(src_dir, '*.ybn')))
+        file_dict_for_ypf = {}
+
+        print("Patching scripts with RU_F support...")
+        updated_count = 0
+        for path in all_ybn_paths:
+            fname = os.path.basename(path)
+            sheet_name = os.path.splitext(fname)[0]
+            rel_key = f"ysbin\\{fname}"
+
+            if fname == 'yst00140.ybn':
+                file_dict_for_ypf[rel_key] = patch_name_registration_ybn(path)
+                updated_count += 1
+            elif sheet_name in translations:
+                file_dict_for_ypf[rel_key] = patch_ybn(path, translations[sheet_name], encoding='cp1252')
+                updated_count += 1
+            elif fname in SPECIAL_PATCHES:
+                file_dict_for_ypf[rel_key] = patch_special_ybn(path, SPECIAL_PATCHES[fname])
+                updated_count += 1
+
+        # Include edited graphics from Sborka\mod_cgsys\ (if present)
+        gfx_dir = os.path.join(script_dir, 'mod_cgsys')
+        gfx_count = 0
+        if os.path.isdir(gfx_dir):
+            for root, _, files in os.walk(gfx_dir):
+                for fname in sorted(files):
+                    full_path = os.path.join(root, fname)
+                    rel_key = os.path.relpath(full_path, gfx_dir).replace('/', '\\')
+                    with open(full_path, 'rb') as gf:
+                        file_dict_for_ypf[rel_key] = gf.read()
+                    gfx_count += 1
+
+        out_ypf = os.path.join(game_dir, 'pac', 'update1.ypf')
+        print(f"Packing {len(file_dict_for_ypf)} files ({updated_count} scripts, {gfx_count} graphics) into {out_ypf}...")
+        pack_ypf(file_dict_for_ypf, out_ypf)
+        print("Build completed successfully!")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 if __name__ == '__main__':
     main()

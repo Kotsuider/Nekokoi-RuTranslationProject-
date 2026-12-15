@@ -10,6 +10,116 @@ static void DbgLog(const char* fmt, ...) {
     OutputDebugStringA(buf);
 }
 
+// ---------------------------------------------------------------------------
+// Embedded Starter (AlphaROMdiE) payload.
+//
+// Starter.exe normally creates nekokoi.exe in a suspended state, injects a
+// copy of its own image into that process and redirects the entry point to the
+// small stub at RVA 0x6144.  The stub rebuilds the game's IAT, installs the
+// locale / anti-debug hooks and returns to the original entry point.  We now
+// carry the same image as an RCDATA resource and run that stub inside the game
+// process from DllMain, so no wrapper process is needed.
+// ---------------------------------------------------------------------------
+static HMODULE g_hHookDll = NULL;
+
+static void ApplyStarterRelocations(BYTE* p) {
+    DWORD peOff = *(DWORD*)(p + 0x3C);
+    DWORD imageBase = *(DWORD*)(p + peOff + 24 + 0x28);
+    BYTE* dir = p + peOff + 24 + 96;                 // PE32 data directories
+    DWORD relRVA = *(DWORD*)(dir + 5 * 8);
+    DWORD relSize = *(DWORD*)(dir + 5 * 8 + 4);
+    if (!relRVA || !relSize) return;
+
+    INT_PTR delta = (INT_PTR)p - (INT_PTR)imageBase;
+    BYTE* block = p + relRVA;
+    BYTE* end = block + relSize;
+    while (block + 8 <= end) {
+        DWORD pageRVA = *(DWORD*)block;
+        DWORD blockSize = *(DWORD*)(block + 4);
+        if (blockSize < 8 || block + blockSize > end) break;
+        WORD* entries = (WORD*)(block + 8);
+        DWORD count = (blockSize - 8) / 2;
+        for (DWORD i = 0; i < count; i++) {
+            WORD t = entries[i];
+            if ((t >> 12) == 3) {                    // IMAGE_REL_BASED_HIGHLOW
+                DWORD* slot = (DWORD*)(p + pageRVA + (t & 0x0FFF));
+                *slot = (DWORD)((INT_PTR)*slot + delta);
+            }
+        }
+        block += blockSize;
+    }
+}
+
+static void ResolveStarterIAT(BYTE* p) {
+    DWORD peOff = *(DWORD*)(p + 0x3C);
+    BYTE* dir = p + peOff + 24 + 96;
+    DWORD impRVA = *(DWORD*)(dir + 8);
+    if (!impRVA) return;
+
+    IMAGE_IMPORT_DESCRIPTOR* desc = (IMAGE_IMPORT_DESCRIPTOR*)(p + impRVA);
+    for (; desc->Name; desc++) {
+        char* dllName = (char*)(p + desc->Name);
+        HMODULE h = GetModuleHandleA(dllName);
+        if (!h) h = LoadLibraryA(dllName);
+        if (!h) continue;
+
+        DWORD* first = (DWORD*)(p + desc->FirstThunk);
+        DWORD* orig = desc->OriginalFirstThunk
+                    ? (DWORD*)(p + desc->OriginalFirstThunk) : first;
+        for (; *orig; orig++, first++) {
+            if (*orig & 0x80000000) continue;        // ordinal import
+            IMAGE_IMPORT_BY_NAME* ib = (IMAGE_IMPORT_BY_NAME*)(p + *orig);
+            FARPROC fn = GetProcAddress(h, (LPCSTR)ib->Name);
+            if (fn) *first = (DWORD)fn;
+        }
+    }
+}
+
+static void ApplyStarterPayload(void) {
+    // Already patched (e.g. launched through the old Starter wrapper)?
+    MEMORY_BASIC_INFORMATION mbi;
+    ZeroMemory(&mbi, sizeof(mbi));
+    if (VirtualQuery((LPCVOID)0x30000000, &mbi, sizeof(mbi)) == sizeof(mbi) &&
+        mbi.State == MEM_COMMIT && *(WORD*)0x30000000 == 0x5A4D) {
+        DbgLog("[NekokoiHook] Starter payload already present, skipping\n");
+        return;
+    }
+
+    HRSRC res = FindResourceA(g_hHookDll, MAKEINTRESOURCEA(1), RT_RCDATA);
+    if (!res) {
+        DbgLog("[NekokoiHook] Starter payload resource not found\n");
+        return;
+    }
+    DWORD srcSize = SizeofResource(g_hHookDll, res);
+    HGLOBAL hg = LoadResource(g_hHookDll, res);
+    BYTE* src = hg ? (BYTE*)LockResource(hg) : NULL;
+    if (!src || srcSize < 0x1000) return;
+
+    DWORD peOff = *(DWORD*)(src + 0x3C);
+    DWORD imageSize = *(DWORD*)(src + peOff + 24 + 0x38);
+    BYTE* p = (BYTE*)VirtualAlloc((LPVOID)0x30000000, imageSize,
+                                  MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!p) {
+        p = (BYTE*)VirtualAlloc(NULL, imageSize,
+                                MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    }
+    if (!p) {
+        DbgLog("[NekokoiHook] Cannot allocate memory for Starter payload\n");
+        return;
+    }
+
+    DWORD copySize = srcSize < imageSize ? srcSize : imageSize;
+    memcpy(p, src, copySize);
+    if ((DWORD)p != 0x30000000) {
+        ApplyStarterRelocations(p);                  // stub would skip its own pass
+    }
+    ResolveStarterIAT(p);
+
+    typedef void (WINAPI *PFN_STARTER_STUB)(void);
+    ((PFN_STARTER_STUB)(p + 0x6144))();
+    DbgLog("[NekokoiHook] Starter payload applied at %p (no wrapper process)\n", p);
+}
+
 // Real version.dll handle & functions
 static HMODULE hRealVersion = NULL;
 typedef BOOL (WINAPI *PFN_GetFileVersionInfoA)(LPCSTR, DWORD, DWORD, LPVOID);
@@ -664,7 +774,9 @@ static DWORD WINAPI TitleWatcherThread(LPVOID lpParam) {
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinstDLL);
+        g_hHookDll = (HMODULE)hinstDLL;
         DbgLog("[NekokoiHook] === version.dll attached (PID=%u) ===\n", GetCurrentProcessId());
+        ApplyStarterPayload();
         LoadConfig();
         LoadSystemVersionDll();
         LoadPrivateFont();
