@@ -21,8 +21,6 @@
 - [ ] Перевод графики
 - [ ] Редактура
 
-[Таблица с переводом](https://docs.google.com/spreadsheets/d/1jMx8o36qbWlQqq4cGznN9Sw-xNEoeyUt/edit?usp=sharing&ouid=103224880279791937700&rtpof=true&sd=true)
-
 ## Установка
 
 1. Скачайте релизный архив.
